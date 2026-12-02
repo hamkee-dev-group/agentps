@@ -28,7 +28,9 @@ import shutil
 from pathlib import Path
 from typing import Iterator
 
-from ..core import AgentInstance, Handler, HOME, register
+import os
+
+from ..core import AgentInstance, Handler, HOME, note_unreadable, register
 from ..format import fmt_title
 from ..proc import proc_start_ticks
 from ..transcript import CHUNK, file_facts, tail_lines
@@ -56,7 +58,7 @@ def _argv_value(argv: list[str], flag: str) -> str | None:
 def _read_head(jsonl_path) -> dict:
     """cwd and entrypoint (what started the session: cli, sdk-cli,
     claude-desktop, ...) from the first lines, which carry both."""
-    head = {"cwd": None, "entrypoint": None}
+    head = {"cwd": None, "entrypoint": None, "unreadable": False}
     try:
         with open(jsonl_path, "r", errors="replace") as f:
             for _ in range(_HEAD_LINES):
@@ -74,7 +76,7 @@ def _read_head(jsonl_path) -> dict:
                 if head["cwd"] and head["entrypoint"]:
                     break
     except OSError:
-        pass
+        head["unreadable"] = True
     return head
 
 
@@ -192,6 +194,9 @@ class ClaudeHandler(Handler):
         for d in pdir.iterdir():
             if not d.is_dir():
                 continue
+            if not os.access(d, os.R_OK | os.X_OK):
+                note_unreadable()           # a folder hidden from us: counted, not named
+                continue
             # Lossy decode of the encoded dir name, used only where a session
             # does not record its own cwd. `/home/u/my-proj` and `/home/u/my/proj`
             # encode identically, so one session's cwd cannot speak for its
@@ -203,6 +208,9 @@ class ClaudeHandler(Handler):
                 except OSError:
                     continue
                 facts = file_facts(str(jf), _session_facts)
+                if facts.get("unreadable"):
+                    note_unreadable()
+                    continue
                 yield {
                     "session": jf.name,
                     "session_path": str(jf),
@@ -238,7 +246,9 @@ class ClaudeHandler(Handler):
             return None
         if cwd:
             p = instance.sessions_dir / _encode_cwd(cwd) / f"{sid}.jsonl"
-            if p.exists():
+            # os.path.exists, not Path.exists: on Python 3.13 the latter raises on
+            # a folder we may not search, and one such session ended every listing
+            if os.path.exists(p):
                 return p
         if instance.sessions_dir.is_dir():
             found = next(instance.sessions_dir.glob(f"*/{sid}.jsonl"), None)

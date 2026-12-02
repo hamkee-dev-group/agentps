@@ -8,7 +8,8 @@ import pwd
 import stat
 from pathlib import Path
 
-from .core import AgentInstance, all_instances, detect_handler, instance_for_pid
+from .core import (AgentInstance, all_instances, detect_handler, instance_for_pid,
+                   note_unreadable, take_unreadable)
 from .format import fmt_age
 from .proc import (parent_chain, proc_cmdline, proc_cwd, proc_environ,
                    proc_start_ticks, proc_starttime, proc_state, proc_status,
@@ -86,15 +87,24 @@ def discover(registry: list[AgentInstance] | None = None,
         except ValueError:
             ppid = 0
 
-        instance, sess = instance_for_pid(handler, registry, cwd, start,
-                                          pid=pid, argv=argv)
+        # A session we may not read is counted and left out of this row,
+        # never allowed to end the whole listing.
+        try:
+            instance, sess = instance_for_pid(handler, registry, cwd, start,
+                                              pid=pid, argv=argv)
+        except OSError:
+            note_unreadable()
+            instance, sess = None, None
         agent_name = instance.name if instance else handler.name
         last_used = None
-        if sess and instance:
-            last_used, _ = instance.handler.session_stat(instance, str(sess))
-
-        details = (instance.handler.live_details(instance, pid)
-                   if instance else {})
+        details = {}
+        try:
+            if sess and instance:
+                last_used, _ = instance.handler.session_stat(instance, str(sess))
+            if instance:
+                details = instance.handler.live_details(instance, pid)
+        except OSError:
+            note_unreadable()
         where, pane = _where_from_chain(pid, panes)
         if details.get("bg_id") and not pane:
             where = f"bg:{details['bg_id']}"
@@ -200,12 +210,20 @@ def enumerate_sessions(registry: list[AgentInstance] | None = None
     registry = registry if registry is not None else all_instances()
     out: list[dict] = []
     for inst in registry:
-        for s in inst.handler.find_sessions(inst):
-            out.append({
-                "agent": inst.name,
-                **s,
-            })
+        try:
+            for s in inst.handler.find_sessions(inst):
+                out.append({
+                    "agent": inst.name,
+                    **s,
+                })
+        except OSError:
+            note_unreadable()       # the rest of this agent's store is unreadable to us
     return out
+
+
+# How many session files or folders the last discover_all() could not read and
+# skipped. A count only: never their names.
+last_unreadable = 0
 
 
 def _cwd_missing(cwd: str | None) -> bool:
@@ -255,7 +273,9 @@ def discover_all(registry: list[AgentInstance] | None = None,
                  loose: bool = False) -> list[dict]:
     """Live processes + on-disk sessions, deduped by session_path. Live wins.
     Each row's keys are documented in ROW_FIELDS (and LIVE_FIELDS)."""
+    global last_unreadable
     registry = registry if registry is not None else all_instances()
+    take_unreadable()
     live = discover(registry, loose=loose)
     live_by_path = {a["session_path"]: a for a in live if a.get("session_path")}
 
@@ -295,4 +315,5 @@ def discover_all(registry: list[AgentInstance] | None = None,
         r["cwd_missing"] = _cwd_missing(r.get("cwd"))
 
     rows.sort(key=lambda r: (r["cwd_missing"], -(r.get("last_used") or 0)))
+    last_unreadable = take_unreadable()
     return rows

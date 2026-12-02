@@ -194,6 +194,10 @@ def main() -> int:
 
     if args.cmd == "list" or args.json or args.traces:
         rows = discover_all(registry, loose=args.all)
+        from . import discovery
+        if discovery.last_unreadable:
+            print(f"agentps: {discovery.last_unreadable} unreadable session file(s) or "
+                  f"folder(s) skipped", file=sys.stderr)
         if args.json:
             if args.traces:
                 print("agentps: --traces has no JSON form; ignored",

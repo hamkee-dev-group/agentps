@@ -410,3 +410,19 @@ def instance_for_pid(handler: Handler, registry: Iterable[AgentInstance],
         if sess is not None:
             return inst, sess
     return fallback, None
+
+
+# Session files and folders the caller may not read (a sandbox that hides another
+# project's transcripts, a chmod-000 file). Each is skipped and only counted:
+# its name is somebody else's business, and one of them must never end a listing.
+_unreadable = [0]
+
+
+def note_unreadable(n: int = 1) -> None:
+    _unreadable[0] += n
+
+
+def take_unreadable() -> int:
+    """The count since the last call, and reset it."""
+    n, _unreadable[0] = _unreadable[0], 0
+    return n
